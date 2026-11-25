@@ -37,6 +37,21 @@ CONTEXT_TAG = "claude-memory-local-context"
 LEGACY_TAGS = ("mcp-claude-mem-local-context", "claude-memory-local-context")
 LOCAL_FILE = "CLAUDE.local.md"
 
+# Number of entries in the block: short by default (it is loaded in every session).
+DEFAULT_CONTEXT_LIMIT = 7
+MIN_CONTEXT_LIMIT, MAX_CONTEXT_LIMIT = 1, 50
+
+
+def context_limit() -> int:
+    """CLAUDE_MEMORY_CONTEXT_LIMIT: integer from 1 to 50, anything else gives 7."""
+    raw = os.environ.get("CLAUDE_MEMORY_CONTEXT_LIMIT", "")
+    if not re.fullmatch(r"[0-9]{1,3}", raw):
+        return DEFAULT_CONTEXT_LIMIT
+    value = int(raw)
+    if not MIN_CONTEXT_LIMIT <= value <= MAX_CONTEXT_LIMIT:
+        return DEFAULT_CONTEXT_LIMIT
+    return value
+
 
 def _block_pattern(tag: str) -> "re.Pattern[str]":
     return re.compile(rf"<{re.escape(tag)}>.*?</{re.escape(tag)}>", re.DOTALL)
@@ -77,8 +92,8 @@ async def get_memories_for_project(project_path: str) -> list:
             WHERE project_context ILIKE $1
                OR project_context ILIKE $2
             ORDER BY created_at DESC
-            LIMIT 30
-        """, f"%{project_name}%", f"%{project_path}%")
+            LIMIT $3
+        """, f"%{project_name}%", f"%{project_path}%", context_limit())
         
         await conn.close()
         return memories

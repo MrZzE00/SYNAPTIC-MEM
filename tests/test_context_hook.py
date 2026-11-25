@@ -362,3 +362,64 @@ def test_hooks_json_appelle_la_version_suivie():
     cmds = [h["command"] for ev in data["hooks"].values() for g in ev for h in g["hooks"]]
     ctx = [c for c in cmds if "context-hook.py" in c]
     assert len(ctx) == 3 and all("/plugins/scripts/context-hook.py" in c for c in ctx)
+
+
+# ---------------------------------------------------------------- nombre d'entrees
+
+
+class _FakeConn:
+    def __init__(self):
+        self.calls = []
+
+    async def fetch(self, sql, *args):
+        self.calls.append((sql, args))
+        return []
+
+    async def close(self):
+        pass
+
+
+def _query_with_limit(sandbox, monkeypatch, value):
+    """Lance la vraie requete sur une connexion simulee ; rend (sql, args)."""
+    import asyncpg
+
+    mod = load_hook()
+    conn = _FakeConn()
+
+    async def fake_connect(*a, **k):
+        return conn
+
+    monkeypatch.setattr(asyncpg, "connect", fake_connect)
+    if value is None:
+        monkeypatch.delenv("CLAUDE_MEMORY_CONTEXT_LIMIT", raising=False)
+    else:
+        monkeypatch.setenv("CLAUDE_MEMORY_CONTEXT_LIMIT", value)
+    asyncio.run(mod.get_memories_for_project(str(sandbox.proj)))
+    assert len(conn.calls) == 1
+    return conn.calls[0]
+
+
+def _limit_arg(call):
+    sql, args = call
+    assert "LIMIT $3" in sql and "LIMIT 7" not in sql and "LIMIT 30" not in sql  # jamais en texte
+    assert len(args) == 3 and type(args[2]) is int
+    return args[2]
+
+
+def test_limite_par_defaut_7(sandbox, monkeypatch):
+    assert _limit_arg(_query_with_limit(sandbox, monkeypatch, None)) == 7
+
+
+@pytest.mark.parametrize("value,expected", [("1", 1), ("12", 12), ("30", 30), ("50", 50)])
+def test_limite_variable_valide(sandbox, monkeypatch, value, expected):
+    assert _limit_arg(_query_with_limit(sandbox, monkeypatch, value)) == expected
+
+
+@pytest.mark.parametrize("value", ["abc", "", "   ", "7.5", "1e2", "0x10", "12; DROP TABLE memories", "7 OR 1=1"])
+def test_limite_variable_invalide_retombe_sur_7(sandbox, monkeypatch, value):
+    assert _limit_arg(_query_with_limit(sandbox, monkeypatch, value)) == 7
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "-30", "51", "100", "99999999999999999999"])
+def test_limite_hors_bornes_retombe_sur_7(sandbox, monkeypatch, value):
+    assert _limit_arg(_query_with_limit(sandbox, monkeypatch, value)) == 7
