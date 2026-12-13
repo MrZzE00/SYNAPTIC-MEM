@@ -284,9 +284,19 @@ psql -U postgres -d "$DB_NAME" -c "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRA
 log_success "Database schema initialized"
 
 # ===========================================
-# Ollama Installation
+# Embedding provider: llama-server if one already serves embeddings, otherwise Ollama
 # ===========================================
 
+# A llama.cpp server started with --embedding on 127.0.0.1:10210 (override with EMBEDDING_HOST)
+# makes Ollama unnecessary: same nomic-embed-text GGUF, same vectors.
+EMBEDDING_HOST="${EMBEDDING_HOST:-http://127.0.0.1:10210}"
+EMBEDDING_PROVIDER="ollama"
+if curl -s -m 3 "$EMBEDDING_HOST/health" 2>/dev/null | grep -q '"ok"'; then
+    EMBEDDING_PROVIDER="llama_server"
+    log_success "llama-server embedding service found at $EMBEDDING_HOST (Ollama not needed)"
+fi
+
+if [[ "$EMBEDDING_PROVIDER" == "ollama" ]]; then
 if ! check_command "ollama"; then
     log_info "Installing Ollama..."
     if [[ "$OS" == "macos" ]]; then
@@ -326,6 +336,7 @@ fi
 log_info "Downloading embedding model (nomic-embed-text)..."
 ollama pull nomic-embed-text
 log_success "Embedding model ready"
+fi
 
 # ===========================================
 # Install Python Dependencies
@@ -375,7 +386,9 @@ PG_DATABASE=$DB_NAME
 PG_USER=$DB_USER
 PG_PASSWORD=$DB_PASSWORD
 
-# Ollama
+# Embeddings: EMBEDDING_PROVIDER is "ollama" (reads OLLAMA_HOST) or "llama_server" (reads EMBEDDING_HOST)
+EMBEDDING_PROVIDER=$EMBEDDING_PROVIDER
+EMBEDDING_HOST=$( [[ "$EMBEDDING_PROVIDER" == "llama_server" ]] && echo "$EMBEDDING_HOST" )
 OLLAMA_HOST=http://localhost:11434
 EMBEDDING_MODEL=nomic-embed-text
 EMBEDDING_DIMENSIONS=768
@@ -502,12 +515,20 @@ echo -e "${RED}IMPORTANT: Keep your .env file secure! Permissions set to 600.${N
 echo ""
 echo "Services:"
 echo "  • PostgreSQL 17: localhost:5432 (auto-starts on boot)"
+if [[ "$EMBEDDING_PROVIDER" == "llama_server" ]]; then
+echo "  • Embeddings: llama-server at $EMBEDDING_HOST"
+echo ""
+echo -e "${YELLOW}IMPORTANT - After a system reboot:${NC}"
+echo "  PostgreSQL starts automatically (via brew services)"
+echo "  The llama-server embedding service must be running (launchd agent or manual start)."
+else
 echo "  • Ollama: localhost:11434 (manual start required)"
 echo ""
 echo -e "${YELLOW}IMPORTANT - After a system reboot:${NC}"
 echo "  PostgreSQL starts automatically (via brew services)"
 echo "  Ollama must be started manually:"
 echo "    open -a Ollama     # or: ollama serve &"
+fi
 echo ""
 echo "  This is intentional to keep human control over AI processes."
 echo ""
