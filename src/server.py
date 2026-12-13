@@ -9,13 +9,12 @@ from uuid import UUID
 from contextlib import asynccontextmanager
 
 import asyncpg
-import httpx
 from dotenv import load_dotenv
 from mcp.server.fastmcp import FastMCP
-from urllib.parse import urlparse
 
 # ACT-R cognitive scoring
 from actr_scoring import ACTRConfig, score_and_rank_memories
+from embedding_client import fetch_embedding, load_settings as load_embedding_settings
 from forgetting import run_forgetting_cycle
 from hybrid_search import build_search_queries, reciprocal_rank_fusion
 
@@ -37,13 +36,12 @@ PG_USER = os.getenv("PG_USER", "claude")
 PG_PASSWORD = os.getenv("PG_PASSWORD")
 if not PG_PASSWORD:
     raise RuntimeError("PG_PASSWORD environment variable is required. Set it in .env file.")
-# Security: Validate OLLAMA_HOST to prevent SSRF
-OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://localhost:11434")
-_parsed_ollama = urlparse(OLLAMA_HOST)
-ALLOWED_OLLAMA_HOSTS = {"localhost", "127.0.0.1"}
-if _parsed_ollama.hostname not in ALLOWED_OLLAMA_HOSTS:
-    raise RuntimeError(f"OLLAMA_HOST must be localhost or 127.0.0.1 for security. Got: {_parsed_ollama.hostname}")
-EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "nomic-embed-text")
+# Security: the embedding host is validated as loopback (SSRF) by embedding_client.load_settings
+try:
+    EMBEDDING_SETTINGS = load_embedding_settings()
+except ValueError as exc:
+    raise RuntimeError(str(exc)) from exc
+EMBEDDING_MODEL = EMBEDDING_SETTINGS.model
 
 # Valid categories for input validation
 VALID_CATEGORIES = frozenset({
@@ -109,14 +107,8 @@ mcp = FastMCP("claude-memory-local", lifespan=lifespan)
 
 
 async def get_embedding(text: str) -> list[float]:
-    """Générer un embedding via Ollama local"""
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        response = await client.post(
-            f"{OLLAMA_HOST}/api/embeddings",
-            json={"model": EMBEDDING_MODEL, "prompt": text}
-        )
-        response.raise_for_status()
-        return response.json()["embedding"]
+    """Générer un embedding via le fournisseur local configuré (Ollama ou llama-server)"""
+    return await fetch_embedding(text, EMBEDDING_SETTINGS, timeout=30.0)
 
 def format_embedding(embedding: list[float]) -> str:
     """Formater l'embedding pour pgvector"""
