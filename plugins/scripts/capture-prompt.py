@@ -18,7 +18,6 @@ from pathlib import Path
 
 import asyncio
 import asyncpg
-import httpx
 from dotenv import load_dotenv
 
 # Load configuration
@@ -33,13 +32,15 @@ PG_PASSWORD = os.getenv("PG_PASSWORD")
 if not PG_PASSWORD:
     # Silent exit for hooks - don't block Claude
     sys.exit(0)
-# Security: Validate OLLAMA_HOST to prevent SSRF
-OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://localhost:11434")
-from urllib.parse import urlparse as _urlparse
-_parsed_ollama = _urlparse(OLLAMA_HOST)
-if _parsed_ollama.hostname not in {"localhost", "127.0.0.1"}:
+# Embedding provider (Ollama or llama-server); the host is validated as loopback (SSRF)
+sys.path.insert(0, str(Path(__file__).parent.parent.parent / "src"))
+try:
+    from embedding_client import fetch_embedding, load_settings as _load_embedding_settings
+    EMBEDDING_SETTINGS = _load_embedding_settings()
+except Exception:
+    # Silent exit for hooks - don't block Claude
     sys.exit(0)
-EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "nomic-embed-text")
+EMBEDDING_MODEL = EMBEDDING_SETTINGS.model
 
 
 import re
@@ -89,18 +90,11 @@ def extract_project_name(cwd: str) -> str | None:
 
 
 async def get_embedding(text: str) -> list | None:
-    """Generate embedding via Ollama (timeout 5s)."""
+    """Generate embedding via the configured local provider (timeout 5s)."""
     try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
-            response = await client.post(
-                f"{OLLAMA_HOST}/api/embeddings",
-                json={"model": EMBEDDING_MODEL, "prompt": text}
-            )
-            if response.status_code == 200:
-                return response.json().get("embedding")
+        return await fetch_embedding(text, EMBEDDING_SETTINGS, timeout=5.0)
     except Exception:
-        pass
-    return None
+        return None
 
 
 async def store_prompt(session_id: str, prompt_text: str, project: str | None) -> bool:
